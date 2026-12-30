@@ -3586,6 +3586,10 @@ func toolConfirmationName(_ text: String) -> String? {
         #"^(?:Do you want to run|Run)\s+[“"]([^”"\r\n]+)[”"]\s*[?？]$"#,
     ]
     let title = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    if ["Let Gemini run this task on a remote computer with network access?",
+        "允许 Gemini 在可访问网络的远程计算机上运行此任务吗？"].contains(title) {
+        return "remote-computer"
+    }
     for pattern in patterns {
         guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
               let match = regex.firstMatch(in: title, range: NSRange(title.startIndex..., in: title)),
@@ -3595,29 +3599,25 @@ func toolConfirmationName(_ text: String) -> String? {
     return nil
 }
 
-func isAllowConfirmationButtonLabel(_ text: String) -> Bool {
-    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    for prefix in ["允许", "Allow"] {
-        if trimmed == prefix { return true }
-        if trimmed.hasPrefix(prefix) {
-            let rest = trimmed.dropFirst(prefix.count)
-            if rest.hasPrefix("，") || rest.hasPrefix(",") {
-                return true
-            }
+func approvalRank(id: String, title: String, desc: String) -> Int? {
+    let labels = [title, desc, id.hasPrefix("tab_stop_") ? String(id.dropFirst(9)) : ""]
+    let ranks = labels.compactMap { raw -> Int? in
+        let label = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch label {
+        case "在此对话中允许", "allow for this chat": return 0
+        case "允许一次", "allow once": return 1
+        case "允许", "allow": return 2
+        default: return nil
         }
     }
-    return false
+    return ranks.min()
 }
 
 func isAllowConfirmationButton(id: String, title: String, desc: String) -> Bool {
-    if id == "tab_stop_允许" || id == "tab_stop_Allow" {
-        return true
-    }
-    return isAllowConfirmationButtonLabel(title) || isAllowConfirmationButtonLabel(desc)
+    return approvalRank(id: id, title: title, desc: desc) != nil
 }
 
-func allowToolConfirmation(_ window: AXUIElement) -> String? {
-    // 依据: 与 conv-status 的会话正文 AX 扫描同深度。只在含标题和按钮的紧邻容器按。
+func allowToolConfirmation(_ window: AXUIElement, convId: String) -> String? {
     let promptDepth = 18
     let isPrompt: (AXUIElement) -> Bool = { el in
         let role = axString(el, kAXRoleAttribute)
@@ -3649,8 +3649,20 @@ func allowToolConfirmation(_ window: AXUIElement) -> String? {
                 desc: axString(el, kAXDescriptionAttribute)
             )
         }, out: &buttons)
-        guard buttons.count <= 1 else { return nil }
-        if let button = buttons.first {
+        if !buttons.isEmpty {
+            let ranked = buttons.compactMap { button -> (AXUIElement, Int)? in
+                guard let rank = approvalRank(id: axString(button, kAXIdentifierAttribute),
+                    title: axString(button, kAXTitleAttribute),
+                    desc: axString(button, kAXDescriptionAttribute)) else { return nil }
+                return (button, rank)
+            }
+            guard let best = ranked.map({ $0.1 }).min() else { return nil }
+            let matches = ranked.filter { $0.1 == best }
+            guard matches.count == 1, let button = matches.first?.0,
+                  let current = findSidebarConversationById(window, convId: convId),
+                  isSidebarItemNeedsAttention(current.desc) else { return nil }
+            let state = isElementOrRowSelected(current.element)
+            guard state.btnSelected || state.btnValueSelected || state.parentRowSelected else { return nil }
             return axPress(button) == .success ? name : nil
         }
         container = axParent(card)
@@ -3775,7 +3787,7 @@ if cmd == "conv-status" {
             return state.btnSelected || state.btnValueSelected || state.parentRowSelected
         }
         if selected, let window = getMainWindow(axApp) {
-            toolAllowed = allowToolConfirmation(window)
+            toolAllowed = allowToolConfirmation(window, convId: convId)
         }
     }
     let tStop0 = CFAbsoluteTimeGetCurrent()

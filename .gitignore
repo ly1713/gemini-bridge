@@ -5,3 +5,10 @@ __pycache__/
 *.db*
 *.log
 /gemini-bridge.zip
+vendor/geminidock/gemini-ax-helper
+.lan-state/
+.gemini-bridge-id
+
+.gemini-task/
+
+.xingsuan/

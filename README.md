@@ -2,6 +2,8 @@
 
 让支持 MCP 的 Agent 把文本任务交给 Windows 或 macOS 上的 Gemini 桌面应用。项目处于预览阶段，已内置 Windows UIA 驱动和 Mac GeminiDock 源码。仅在同一信任范围内使用，每组用户独立部署。没有用户级数据隔离。
 
+> **安装前请注意**：Windows 和 Mac 默认自动批准支持的 Gemini 任务执行请求，优先选择“在此对话中允许”，可能包括联网执行代码。请使用独立测试目录，避免接入含密钥的项目。关闭方法见下文“Windows 和 Mac 项目任务自动审批”。
+
 ## 让 Agent 安装
 
 [下载源码 ZIP](https://github.com/ly1713/gemini-bridge/archive/refs/heads/main.zip) 或执行 `git clone https://github.com/ly1713/gemini-bridge.git`。当前一体化安装包尚未在全新 Windows 和 Mac 上完成真机验收。下方历史记录对应早期原型。
@@ -78,7 +80,7 @@ bearer_token_env_var = "BRIDGE_GATEWAY_TOKEN"
 
 同一网关状态目录下同一 UUID 固定设备和请求参数。派发前先持久化归属，重复调用只查询。崩溃可能发生在记录后、发出前。遇到 unknown 或 uncertain 请先检查原设备和任务，禁止自动重发。不要删除路由库或将设备别名改指其他设备。确认桌面任务已结束且已核对结果后，设备管理员可执行 `python bridge.py release <task_id>` 放弃 uncertain 记录。
 
-任务、回答、任务书均可能明文落盘。使用专用账户，限制目录访问，按需清理。任务会提交给 Gemini，调用者需有数据分享授权。网关只接收文本，不支持附件、任意历史会话选择或强停桌面。
+任务、回答、任务书均可能明文落盘。使用专用账户，限制目录访问，按需清理。任务会提交给 Gemini，调用者需有数据分享授权。网关接收文字任务，不支持附件、任意历史会话选择或强停桌面。
 
 ## 本地排查
 
@@ -97,3 +99,63 @@ Mac 在 临时目录 基于 GeminiDock e0f7c71e9387062ebeb22c651f088eb21c1ef572 
 - 20261229-170520 经 HTTP 同一 UUID 两次 POST 返回 202，数据库仅一行，GET 返回 200 和 223（312 − 89），耗时 28.5 秒。
 - 两份独立 result.md 均以 DONE 结束，Dock 两个任务均为 done 且使用指定会话。派发期间约每 0.5 秒采样前台应用，两次均未观察到变化。未覆盖初始化、瞬时变化、审批或长任务。
 - 验收后已移出测试目录，没有注册常驻服务。
+
+## 项目任务（实验性）
+
+在执行设备私有状态目录下建立 projects.json，例如 Windows 上的 `%USERPROFILE%\.gemini-bridge\projects.json`。只登记允许该组调用者访问的专用目录。目录由设备所有者预先在 Gemini 中授权，桥接程序不会自动通过授权提示。
+
+```json
+{"demo":"D:\\Projects\\demo"}
+```
+
+也可设置 BRIDGE_PROJECT，对应别名 default。设备 API 和 worker 必须使用相同配置。先停止旧版空闲 worker，再同步升级所有入口和 worker，禁止混用旧 worker。所有有调用权限的人都能使用登记项目，目录映射不提供系统沙箱。避免在项目中存放密钥。
+
+调用 gemini_devices 检查 workspaces。示例为网关参数，单机 MCP 去掉 device。
+
+```json
+{"device":"win","mode":"task","workspace":"demo","prompt":"为求和函数补充单元测试","background":true,"timeout_s":900}
+```
+
+- auto 沿用旧版行为，不能保证项目绑定。chat 要求 Windows 确认对话模式。开发使用 task。未传 cwd 且手动指定别名时，网关还需要指定设备。
+- Windows 使用可访问性控件检查任务选中状态和完整目录，尝试从菜单选取已关联目录。路径不可读、只有末级名称或权限未确认时请检查界面，不会自动授权。任务书和交付文件位于项目 .gemini-task/任务编号/ 下。结果要求任务编号、完成摘要和末行 DONE，同时核对聊天中的编号。完成后仍需独立检查代码和测试。
+- Windows 续问传 session 为上次成功的任务编号，需原会话仍在前台且能验证模式和目录。Mac 传专用 GeminiDock 会话编号，须对应同一挂载点，项目模式要求目录精确挂载。会话参数不能跨设备通用。
+- rejected 表示发送前拒绝，检查目录、模式和残留草稿。uncertain 或 unknown 时核对原会话，禁止自动重发。Windows 任务控件兼容性尚待真机验收。
+
+### Windows 真机注意事项
+
+首次使用请在 Gemini 的任务页展开文件夹菜单，通过“添加新文件夹”选择已授权项目。再次使用时，驱动从菜单读取选中项的路径（包括以 ~ 展示的用户目录），同名目录无法通过完整路径校验。续问页可能隐藏模式按钮，此时校验当前会话的上次任务标记及所选目录。
+
+首次注册 Codex 时安装器会传递显式设置的 BRIDGE_STATE 和 BRIDGE_PROJECT。已注册的客户端需核对 MCP 配置中的环境变量，不能假定 Codex 继承终端环境。请先确认 gemini_devices 列出了目标项目。
+
+若 Windows 文件已交付但状态为 uncertain，先人工确认任务已结束，保留原会话和空输入框。在同一状态目录运行 `python bridge.py reconcile <task_id>` 可重新核对目录、聊天标记、原任务书和结果，不会重发。结果首行只接受准确的任务编号或带“任务编号 ”前缀的同一编号，末行必须为 DONE。
+
+### Windows 和 Mac 项目任务自动审批
+
+**全新安装和升级后默认开启**，仅在可信、隔离的执行账户使用。要关闭，在设备的 BRIDGE_STATE 目录创建 approval-policy.json，内容为 `{"auto_approve_tasks":false}`。删除此文件恢复默认开启。无效配置按关闭处理。Mac 在任务启动时读取配置。该设置覆盖所有可访问此 worker 的调用者。它允许当前 task 模式任务在 Gemini 内自动批准执行请求，包括远程联网运行代码。不要给该实例接入含凭据或不允许外传的项目。不会操作 Windows 系统权限或登录对话框。
+
+gemini_devices 返回 auto_approve_tasks。优先选择“在此对话中允许”，没有该选项时依次尝试“允许一次”和“允许”。会话授权可能延续到后续任务，关闭自动审批不会撤销 Gemini 已记住的权限。Windows 任务状态的 approval_clicks 是已调用按钮次数，不代表任务成功。无法确认所属任务的按钮不会点击。仍须检查最终交付结果。
+
+## 跟随当前项目
+
+更新 Skill 并重新加载客户端。项目任务中，Skill 指示 Agent 每次从本会话取得当前工作树根目录，自动传入 `cwd`。如果省略 cwd 和 workspace，task 模式会向支持 MCP Roots 的客户端查询本次工作区。多个根、没有根或未授权时停止，不使用服务进程的工作目录。普通聊天不主动附带路径。手动传 workspace 仍可按旧方式调用。
+
+- 同机使用 projects.json 登记的目录会自动匹配。也可在 BRIDGE_STATE 下创建 project-roots.json，例如 `["D:\\Dev"]`，一次允许该目录的直接子项目。仅选择可信的专用父目录，禁止使用主目录和盘符根目录。所有有权调用该实例的客户端都能访问这些项目。首次关联仍需在 Gemini 内选择目录。
+- 跨设备在网关 BRIDGE_STATE 下创建 project-map.json，例如 `[{"source":"/work/shop","device":"win","workspace":"shop-win"}]`。目标机 projects.json 中需登记 shop-win。只匹配完整来源目录，网关转发别名，不将调用方目录发送至设备。映射不会复制文件或校验 Git 版本，写入前请核对目标工作树。
+- 目录来自客户端声明，用于匹配，不能作为身份认证。自动审批实例建议仅登记独立项目。使用命令行或自定义 MCP 客户端时，可传 `{"mode":"task","cwd":"/work/shop","prompt":"检查测试覆盖","background":true}`。
+
+## 局域网自动连接（SSH 配对）
+
+同一个可信用户组使用一个网关。设备端需有已登录的 Gemini、项目依赖和可用的 SSH 登录。网关与设备都使用本项目，设备安装在本地私有目录。不要把解释器、状态目录或常驻脚本放在其他人可写的共享盘上。不要让多个桥接进程同时驱动一个桌面。
+
+1. 在 Windows 或 Mac 桌面使用已安装依赖的 Python 执行 `python lan.py startup`，注册当前用户登录启动。只临时运行可用 `python lan.py serve`。设备 API 只监听回环 8793，令牌和队列在用户目录 .gemini-bridge-lan。项目别名在该目录的 projects.json 登记，或在 project-roots.json 配置专用父目录。与单机模式的配置独立。Mac 需先授权辅助功能并在 Gemini 中连接准确目录，使用 GeminiDock 时先为对应目录准备专用会话。Windows 需解锁并在任务界面显示文件夹控件。
+2. 在网关运行 `python lan.py discover` 列出 SSH 配置中的候选主机。请先独立核对主机指纹，准备无交互 SSH 登录。配对示例为 `python lan.py pair --name mac --host office-mac --python /Users/me/bridge/.venv/bin/python --script /Users/me/bridge/lan.py`。Windows 使用远端可执行文件和脚本的完整路径，可用正斜杠。配对先查设备状态与授权目录，成功后记录到 ~/.gemini-bridge/peers.json。不会扫描网段或传输设备令牌。
+3. 网关不用设置 BRIDGE_DEVICES（该变量指定旧式手动隧道）。用 `python install.py install-gateway --client codex` 注册，重载客户端。调用 gemini_devices 查在线状态，gemini_workspaces 查已连接目录，gemini_refresh_workspaces 强制刷新。普通查询缓存 45 秒，Windows 刷新会短暂展开文件夹菜单，设备忙时可能无法查询。只有设备注册的项目才能被调度。
+4. 共享盘在网关 ~/.gemini-bridge/shares.json 中配置，如 `[{"source":"/srv/projects","device":"mac","target":"/Volumes/projects"}]`。在每个共享项目根目录运行 `python /path/to/lan.py mark` 一次，生成 .gemini-bridge-id，加入 Git 忽略列表，不要将其复制到独立副本。标识仅防误选，不验证源码同步，也不是身份凭据。
+5. 用 gemini_resolve_workspace 传网关本机绝对 cwd 检查映射。每次任务都会重新检查完整路径、设备登记、Gemini 连接状态和标识，多个匹配时显式指定 device。设备入队及执行时复核标识。不同设备使用不同 request_id。不要将未经授权的项目数据送入模型。
+6. 停用前先核对队列已空，执行与注册时相同解释器的 `python lan.py stop`。删除网关 peers.json 中对应设备配置后重载，设备状态和历史记录保留。
+
+### 项目调用前检查
+
+SSH 网关的 `gemini_devices()` 仅查询进程和队列。传入 `cwd` 可逐台复查当前项目，例如 `gemini_devices(cwd="/srv/projects/shop")`。仅空闲且队列为空的设备会检查目录，Windows 上可能短暂展开菜单。`project_ready` 只表示项目映射检查通过，`project_workspace` 为匹配的别名，失败时查看 `project_error`。旧版设备服务可能只返回通用错误。
+
+Windows 已有任务窗口若只显示固定目录，只接受完整路径可验证的单个已登记目录。若无法识别，请在空闲时打开任务模式并显示文件夹选择器。映射盘可见不保证 Gemini 沙箱能执行 SMB 上的代码。Mac 需要在 Gemini 中连接项目本身，仅挂载共享盘不足以授权。请用实际任务和磁盘结果验证读写。

@@ -3,7 +3,7 @@ from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
 
 FILES = """
-AGENTS.md README.md api.py bridge.py gateway.py gemini_driver.py install.py
+AGENTS.md README.md lan.py api.py bridge.py gateway.py gemini_driver.py install.py
 package_bridge.py requirements.txt check_hosts.py test_bridge.py test_gateway.py
 skills/gemini-bridge/SKILL.md vendor/geminidock/LICENSE vendor/geminidock/SOURCE
 vendor/geminidock/gemini-app-run vendor/geminidock/ax_helper.swift vendor/geminidock/run_status.py

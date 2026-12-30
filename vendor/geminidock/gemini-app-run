@@ -1974,7 +1974,7 @@ def try_check_conv_status_nonblocking(conv_id: str, *, allow_tool: bool = False)
         if not locked:
             return False, {"ok": True, "lock_busy": True}
         argv = ["conv-status", "--conv-id", conv_id]
-        if allow_tool:
+        if allow_tool and os.environ.get("GEMINI_BRIDGE_APPROVE") == "1":
             argv.append("--allow-tool-confirmation")
         code, data = run_helper_json(argv)
     return (code == 0 and bool(data.get("ok"))), data

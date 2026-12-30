@@ -1,4 +1,5 @@
 """Agent-friendly local installation and end-to-end verification."""
+import hashlib
 import argparse
 import asyncio
 import json
@@ -40,7 +41,8 @@ def check_desktop(prepare=False):
         if data.get("folder_mode") not in ("exact", "parent"):
             if not prepare:
                 raise SystemExit("Run install.py prepare-mac and grant the dedicated workspace access.")
-            dock("connect-folder", *target, check=True)
+            if dock("connect-folder", *target).returncode:
+                raise SystemExit(f"Connect this directory in Gemini and retry: {bridge.ROOT}")
         if not os.environ.get("BRIDGE_DOCK_CONV_ID"):
             free = dock("pool-free", *target, "--json", capture_output=True)
             if free.returncode and prepare and json.loads(free.stdout).get("total_for_mount") == 0:
@@ -65,7 +67,11 @@ def register(client, gateway=False):
                   else os.environ.get("CLAUDE_CONFIG_DIR", Path.home()/".claude"))
     dest = folder/"skills"/NAME/"SKILL.md"
     skill = (ROOT/"skills"/NAME/"SKILL.md").read_bytes()
-    if dest.exists() and dest.read_bytes() != skill:
+    previous = dest.read_bytes() if dest.exists() else None
+    upgrade = previous is not None and hashlib.sha256(previous).hexdigest() in (
+        "9677b970c167702900badece28a7ea5542ba887756885b127e60e27cba3f93e5",
+        "bec76c76ca825a600f097492aece78a3b1db5beab26145a4ea89551223005dfd")
+    if previous is not None and previous != skill and not upgrade:
         raise SystemExit(f"Existing skill differs, preserved {dest}")
     existing = subprocess.run([cli, "mcp", "get", NAME], capture_output=True)
     if existing.returncode == 0:
@@ -73,10 +79,18 @@ def register(client, gateway=False):
             raise SystemExit("Existing MCP entry differs. Preserved it. Inspect with mcp get gemini-bridge.")
     else:
         scope = ["--scope", "user"] if client == "claude" else []
+        if client == "codex" and not gateway:
+            for key in ("BRIDGE_STATE", "BRIDGE_PROJECT"):
+                if os.environ.get(key):
+                    scope.extend(["--env", f"{key}={Path(os.environ[key]).resolve()}"])
         subprocess.run([cli, "mcp", "add", *scope, NAME, "--", *command], check=True)
         subprocess.run([cli, "mcp", "get", NAME], check=True, stdout=subprocess.DEVNULL)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    if not dest.exists():
+    if upgrade and dest.read_bytes() == previous and not dest.is_symlink():
+        with tempfile.NamedTemporaryFile(dir=dest.parent,delete=False) as updated:
+            updated.write(skill)
+        os.replace(updated.name,dest)
+    elif not dest.exists():
         with dest.open("xb") as file:
             file.write(skill)
     print(f"Registered {client}. Reload the client and check gemini_devices.")
@@ -92,7 +106,10 @@ async def verify(live=False, gateway=False):
     async with stdio_client(params) as streams:
         async with ClientSession(*streams) as session:
             await session.initialize()
-            if {t.name for t in (await session.list_tools()).tools} != TOOLS:
+            expected = set(TOOLS)
+            if gateway and "BRIDGE_DEVICES" not in os.environ:
+                expected.update({"gemini_workspaces","gemini_refresh_workspaces","gemini_resolve_workspace"})
+            if {t.name for t in (await session.list_tools()).tools} != expected:
                 raise RuntimeError("Unexpected MCP tools")
             async def call(name, **args):
                 result = await session.call_tool("gemini_"+name, args)
